@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-23
+
+### Fixed
+- Order state changes (cancel, reopen, also in the admin) ended with HTTP 500: the handler for `state_machine.order.state_changed` expected `OrderStateMachineStateChangeEvent`, Shopware passes `StateMachineStateChangeEvent`. The `order.state.changed` webhook was never sent. The order is now loaded via the transition's entity ID.
+- `state_machine.*.state_changed` is dispatched twice (leave and enter side). Order and transaction webhooks are now sent once (enter side only) instead of twice.
+- Errors in the state change handlers are logged and no longer thrown, so a webhook problem cannot break a status change.
+
 ## [1.1.0] - 2026-10-07
 
 ### Security

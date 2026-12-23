@@ -41,6 +41,11 @@ class TransactionWebhookSubscriber implements EventSubscriberInterface
      */
     public function onOrderTransactionStateChanged(StateMachineStateChangeEvent $event): void
     {
+        // Event comes twice (leave and enter side); only the enter side is sent.
+        if ($event->getTransitionSide() !== StateMachineStateChangeEvent::STATE_MACHINE_TRANSITION_SIDE_ENTER) {
+            return;
+        }
+
         $transition = $event->getTransition();
         $transactionId = $transition->getEntityId();
         $newState = $event->getNextState()->getTechnicalName();
@@ -76,7 +81,7 @@ class TransactionWebhookSubscriber implements EventSubscriberInterface
                 'state' => $newState,
                 'previousState' => $previousState,
             ]);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->error('Error handling transaction state change', [
                 'transactionId' => $transactionId,
                 'error' => $e->getMessage(),

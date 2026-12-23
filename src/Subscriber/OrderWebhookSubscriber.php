@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace ShopwareWebhookConnector\Subscriber;
 
 use Shopware\Core\Checkout\Order\OrderEvents;
-use Shopware\Core\Checkout\Order\Event\OrderStateMachineStateChangeEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\Event\EntityWrittenEvent;
 use Shopware\Core\Framework\DataAbstractionLayer\EntityRepository;
 use Shopware\Core\Framework\DataAbstractionLayer\Search\Criteria;
 use Shopware\Core\Framework\Context;
+use Shopware\Core\System\StateMachine\Event\StateMachineStateChangeEvent;
 use Shopware\Core\System\SystemConfig\SystemConfigService;
 use ShopwareWebhookConnector\Service\WebhookService;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
@@ -125,17 +125,32 @@ class OrderWebhookSubscriber implements EventSubscriberInterface
 
     /**
      * Handle order state machine state changes.
+     *
+     * 'state_machine.order.state_changed' dispatches StateMachineStateChangeEvent twice
+     * (leave and enter side). Only the enter side is sent. Errors are logged and never
+     * thrown, so a webhook problem cannot break the status change in the shop.
      */
-    public function onOrderStateChanged(OrderStateMachineStateChangeEvent $event): void
+    public function onOrderStateChanged(StateMachineStateChangeEvent $event): void
     {
-        $order = $event->getOrder();
+        if ($event->getTransitionSide() !== StateMachineStateChangeEvent::STATE_MACHINE_TRANSITION_SIDE_ENTER) {
+            return;
+        }
 
-        $this->webhookService->sendWebhook('order.state.changed', [
-            'orderId' => $order->getId(),
-            'orderNumber' => $order->getOrderNumber(),
-            'state' => $event->getToPlace()->getTechnicalName(),
-            'previousState' => $event->getFromPlace()->getTechnicalName(),
-        ]);
+        try {
+            $orderId = $event->getTransition()->getEntityId();
+            $order = $this->loadOrder($orderId, $event->getContext());
+
+            $this->webhookService->sendWebhook('order.state.changed', [
+                'orderId' => $orderId,
+                'orderNumber' => $order?->getOrderNumber(),
+                'state' => $event->getNextState()->getTechnicalName(),
+                'previousState' => $event->getPreviousState()->getTechnicalName(),
+            ], $order?->getSalesChannelId());
+        } catch (\Throwable $e) {
+            $this->logger->error('Error handling order state change', [
+                'error' => mb_substr($e->getMessage(), 0, 500),
+            ]);
+        }
     }
 
     /**
