@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-29
+
+### Fixed
+- Every event now carries a unique ID in the `sw-context-message-id` header (unchanged on retries). Without it the ERPNext receiver treated two events of the same type within the same second as duplicates and dropped the second one.
+- Webhooks are no longer lost when the target system is down for more than a few minutes or answers with 4xx (e.g. 429 or 401). Failed deliveries are put back into the queue after 2 min, 10 min, 1 h, 3 h, 6 h and 12 h. After that the message goes to Shopware's failed queue and can be resent with `bin/console messenger:failed:retry`.
+- A failing message queue can no longer break checkout or login: `sendWebhook()` logs errors and never throws.
+
+### Changed
+- The worker no longer sleeps between attempts, other queue messages are not blocked.
+
+### Removed
+- Settings `retryCount` and `retryDelay` (replaced by the fixed schedule above).
+
 ## [1.1.1] - 2026-12-23
 
 ### Fixed

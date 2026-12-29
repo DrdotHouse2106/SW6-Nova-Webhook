@@ -9,7 +9,7 @@ A generic webhook connector plugin for Shopware 6 with presets for ERPNext, n8n,
 - **Preset System**: Choose from ERPNext, n8n, or custom webhook formats
 - **Multiple Events**: Order placed, order updated, order state changed, payment state changed, customer written
 - **HMAC-SHA256 Signing**: Secure webhook delivery with signature verification
-- **Retry Logic**: Automatic retries with exponential backoff on failure
+- **Retry Logic**: Failed deliveries are retried for about 22 hours, then kept in Shopware's failed queue
 - **Checkout Custom Fields**: Optional fields for PO number, telephone notification, forklift requirement, and alternative invoice email
 - **Sales Channel Support**: Configure different webhooks per sales channel
 
@@ -119,7 +119,7 @@ https://your-n8n.com/webhook/your-webhook-id
 - **HTTPS only**: the webhook URL must use `https://`. Plain `http://` is accepted only for `localhost` / `127.0.0.1` during development. Other URLs are rejected and logged.
 - **Always configure a secret**: without a secret *no* signature header is sent (for all presets). Your receiver should reject unsigned requests.
 - **Asynchronous delivery** (default): webhooks are queued via the Shopware message queue and sent by the worker, so checkout, login and admin requests never wait for your ERP. Make sure a worker is running (admin worker or `bin/console messenger:consume async`). If you disable it, exactly one synchronous attempt is made without retries.
-- **Replay protection**: the signed payload contains a `timestamp`. Reject requests whose timestamp is older than a few minutes (see below) and, if needed, de-duplicate on `orderId` + `event`.
+- **Replay protection**: the signed payload contains a `timestamp`. Reject requests whose timestamp is older than a few minutes (see below) and, if needed, de-duplicate on the `sw-context-message-id` header (unique per event, unchanged on retries).
 - Response bodies from your endpoint are logged truncated to 500 characters.
 
 ## Signature Verification
@@ -202,12 +202,7 @@ When enabled, the following custom fields are added to orders:
 
 ### Retries not working
 
-Retries only apply to asynchronous delivery. The plugin uses exponential backoff:
-- 1st retry: `retryDelay` ms
-- 2nd retry: `retryDelay * 2` ms
-- 3rd retry: `retryDelay * 4` ms
-
-4xx errors are not retried (client errors).
+Retries only apply to asynchronous delivery. After a network error or any non-2xx response the webhook is sent again after 2 min, 10 min, 1 h, 3 h, 6 h and 12 h. After that it is moved to the failed queue: `bin/console messenger:failed:show`, resend with `bin/console messenger:failed:retry`.
 
 ## Development
 

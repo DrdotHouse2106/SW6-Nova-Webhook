@@ -21,10 +21,6 @@ final class WebhookMessageHandler
 
     public function __invoke(WebhookMessage $message): void
     {
-        $this->webhookService->deliver(
-            $message->getEventType(),
-            $message->getData(),
-            $message->getSalesChannelId()
-        );
+        $this->webhookService->deliver($message);
     }
 }

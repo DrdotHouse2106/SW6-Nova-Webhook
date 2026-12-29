@@ -37,14 +37,6 @@
                 "label": "Enable Checkout Custom Fields",
                 "helpText": "Add custom fields to orders: PO Number, Tel. Avis, Forklift Required, Invoice Email"
             },
-            "retryCount": {
-                "label": "Retry Count",
-                "helpText": "Number of retry attempts on failure (0 = no retries)"
-            },
-            "retryDelay": {
-                "label": "Retry Delay (ms)",
-                "helpText": "Initial delay between retries in milliseconds"
-            },
             "timeout": {
                 "label": "Timeout (seconds)",
                 "helpText": "Request timeout in seconds"

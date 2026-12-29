@@ -125,24 +125,6 @@
         </input-field>
 
         <input-field type="int">
-            <name>retryCount</name>
-            <label>Retry Count</label>
-            <label lang="de-DE">Anzahl Wiederholungen</label>
-            <helpText>Number of retry attempts on failure (0 = no retries, max. 10). Only used for asynchronous delivery.</helpText>
-            <helpText lang="de-DE">Anzahl der Wiederholungsversuche bei Fehler (0 = keine Wiederholungen, max. 10). Nur bei asynchronem Versand.</helpText>
-            <defaultValue>3</defaultValue>
-        </input-field>
-
-        <input-field type="int">
-            <name>retryDelay</name>
-            <label>Retry Delay (ms)</label>
-            <label lang="de-DE">Wiederholungsverzögerung (ms)</label>
-            <helpText>Initial delay between retries in milliseconds (exponential backoff applied)</helpText>
-            <helpText lang="de-DE">Anfängliche Verzögerung zwischen Wiederholungen in Millisekunden (exponentielle Verzögerung wird angewendet)</helpText>
-            <defaultValue>1000</defaultValue>
-        </input-field>
-
-        <input-field type="int">
             <name>timeout</name>
             <label>Timeout (seconds)</label>
             <label lang="de-DE">Timeout (Sekunden)</label>

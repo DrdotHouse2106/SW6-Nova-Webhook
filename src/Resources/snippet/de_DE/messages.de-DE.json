@@ -37,14 +37,6 @@
                 "label": "Checkout Custom Fields aktivieren",
                 "helpText": "Custom Fields zu Bestellungen hinzufügen: Bestellnummer, Tel. Avis, Hebebühne, Rechnungs-E-Mail"
             },
-            "retryCount": {
-                "label": "Anzahl Wiederholungen",
-                "helpText": "Anzahl der Wiederholungsversuche bei Fehler (0 = keine Wiederholungen)"
-            },
-            "retryDelay": {
-                "label": "Wiederholungsverzögerung (ms)",
-                "helpText": "Anfängliche Verzögerung zwischen Wiederholungen in Millisekunden"
-            },
             "timeout": {
                 "label": "Timeout (Sekunden)",
                 "helpText": "Request-Timeout in Sekunden"

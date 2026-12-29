@@ -20,7 +20,9 @@ final class WebhookMessage implements AsyncMessageInterface
     public function __construct(
         private readonly string $eventType,
         private readonly array $data,
-        private readonly ?string $salesChannelId = null
+        private readonly ?string $salesChannelId = null,
+        private readonly ?string $messageId = null,
+        private readonly int $attempt = 0
     ) {
     }
 
@@ -40,5 +42,22 @@ final class WebhookMessage implements AsyncMessageInterface
     public function getSalesChannelId(): ?string
     {
         return $this->salesChannelId;
+    }
+
+    /** Eindeutige Ereignis-ID, bleibt bei Nachversuchen gleich. Null nur bei Nachrichten aus Versionen vor 1.2.0. */
+    public function getMessageId(): ?string
+    {
+        return $this->messageId;
+    }
+
+    /** Anzahl der bisherigen Fehlversuche. */
+    public function getAttempt(): int
+    {
+        return $this->attempt;
+    }
+
+    public function nextAttempt(): self
+    {
+        return new self($this->eventType, $this->data, $this->salesChannelId, $this->messageId, $this->attempt + 1);
     }
 }

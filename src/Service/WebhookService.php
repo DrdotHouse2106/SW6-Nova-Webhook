@@ -10,8 +10,11 @@ use ShopwareWebhookConnector\Preset\CustomPreset;
 use ShopwareWebhookConnector\Preset\ERPNextPreset;
 use ShopwareWebhookConnector\Preset\N8nPreset;
 use ShopwareWebhookConnector\Preset\PresetInterface;
+use Shopware\Core\Framework\Uuid\Uuid;
 use Shopware\Core\System\SystemConfig\SystemConfigService;
+use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class WebhookService
@@ -23,7 +26,13 @@ class WebhookService
 
     private const DEFAULT_TIMEOUT_SECONDS = 30;
     private const MAX_TIMEOUT_SECONDS = 120;
-    private const MAX_RETRY_COUNT = 10;
+
+    /**
+     * Wartezeit in Sekunden vor jedem Nachversuch (zusammen rund 22 Stunden).
+     * Die erste muss über 60 s liegen: Der ERPNext-Empfänger merkt sich eine
+     * Ereignis-ID so lange und würde einen früheren Nachversuch verwerfen.
+     */
+    private const RETRY_DELAYS = [120, 600, 3600, 10800, 21600, 43200];
 
     /**
      * Zuordnung Event-Typ → Konfigurationsschlüssel (config.xml, Karte "Aktivierte Events").
@@ -64,47 +73,72 @@ class WebhookService
      * Ist "Asynchron senden" deaktiviert, erfolgt genau ein Zustellversuch
      * synchron im laufenden Request (ohne Wiederholungen).
      *
+     * Wirft nie: Ein Webhook-Problem darf Checkout, Login und Statuswechsel nicht stören.
+     *
      * @param string $eventType The event type (e.g., 'order.placed')
      * @param array<string, mixed> $data The event data
      * @param string|null $salesChannelId Optional sales channel ID for config lookup
      */
     public function sendWebhook(string $eventType, array $data, ?string $salesChannelId = null): void
     {
-        if (!$this->isEventEnabled($eventType, $salesChannelId)) {
-            return;
-        }
+        try {
+            if (!$this->isEventEnabled($eventType, $salesChannelId)) {
+                return;
+            }
 
-        $webhookUrl = $this->getConfig('webhookUrl', $salesChannelId);
+            $message = new WebhookMessage($eventType, $data, $salesChannelId, Uuid::randomHex());
 
-        if (!\is_string($webhookUrl) || trim($webhookUrl) === '') {
-            $this->logger->warning('Webhook URL is not configured');
-            return;
-        }
+            if ($this->isAsync($salesChannelId) && $this->messageBus !== null) {
+                $this->messageBus->dispatch($message);
+                return;
+            }
 
-        if (!$this->isUrlAllowed($webhookUrl)) {
-            $this->logger->error('Webhook URL rejected: only https:// is allowed (http only for localhost)', [
+            // Synchron: genau ein Versuch, damit der Kundenrequest nicht blockiert
+            $this->send($message);
+        } catch (\Throwable $e) {
+            $this->logger->error('Webhook could not be sent', [
                 'event' => $eventType,
+                'orderNumber' => $data['orderNumber'] ?? null,
+                'error' => $this->truncate($e->getMessage()),
             ]);
-            return;
         }
-
-        if ($this->isAsync($salesChannelId) && $this->messageBus !== null) {
-            $this->messageBus->dispatch(new WebhookMessage($eventType, $data, $salesChannelId));
-            return;
-        }
-
-        // Synchron: genau ein Versuch, damit der Kundenrequest nicht blockiert
-        $this->deliver($eventType, $data, $salesChannelId, 0);
     }
 
     /**
-     * Stellt den Webhook tatsächlich zu (wird vom Queue-Handler oder synchron aufgerufen).
-     *
-     * @param array<string, mixed> $data
-     * @param int|null $retryCountOverride null = Wert aus der Konfiguration verwenden
+     * Zustellung im Queue-Worker. Scheitert sie, kommt dieselbe Nachricht mit
+     * Wartezeit erneut in die Queue, der Worker bleibt dabei frei. Nach dem letzten
+     * Nachversuch landet sie in der Fehler-Queue (messenger:failed:retry).
      */
-    public function deliver(string $eventType, array $data, ?string $salesChannelId = null, ?int $retryCountOverride = null): void
+    public function deliver(WebhookMessage $message): void
     {
+        try {
+            $this->send($message);
+        } catch (\Throwable $e) {
+            $delay = self::RETRY_DELAYS[$message->getAttempt()] ?? null;
+            $context = [
+                'event' => $message->getEventType(),
+                'orderNumber' => $message->getData()['orderNumber'] ?? null,
+                'attempt' => $message->getAttempt() + 1,
+                'error' => $this->truncate($e->getMessage()),
+            ];
+
+            if ($delay === null || $this->messageBus === null) {
+                $this->logger->error('Webhook failed after all retries', $context);
+                throw new UnrecoverableMessageHandlingException('Webhook failed after all retries', 0, $e);
+            }
+
+            $this->logger->warning('Webhook failed, will be retried', $context + ['retryInSeconds' => $delay]);
+            $this->messageBus->dispatch($message->nextAttempt(), [new DelayStamp($delay * 1000)]);
+        }
+    }
+
+    /**
+     * Genau ein Zustellversuch. Wirft bei Netzfehler und jeder Antwort außer 2xx.
+     */
+    private function send(WebhookMessage $message): void
+    {
+        $eventType = $message->getEventType();
+        $salesChannelId = $message->getSalesChannelId();
         $webhookUrl = $this->getConfig('webhookUrl', $salesChannelId);
 
         if (!\is_string($webhookUrl) || trim($webhookUrl) === '') {
@@ -112,7 +146,6 @@ class WebhookService
             return;
         }
 
-        // Erneut prüfen: Die Konfiguration kann sich zwischen Dispatch und Verarbeitung geändert haben
         if (!$this->isUrlAllowed($webhookUrl)) {
             $this->logger->error('Webhook URL rejected: only https:// is allowed (http only for localhost)', [
                 'event' => $eventType,
@@ -122,96 +155,37 @@ class WebhookService
 
         $webhookSecret = $this->getConfig('webhookSecret', $salesChannelId);
         $presetName = $this->getConfig('preset', $salesChannelId) ?? 'erpnext';
-        $retryCount = $retryCountOverride ?? $this->getRetryCount($salesChannelId);
-        $retryDelay = max(0, (int) ($this->getConfig('retryDelay', $salesChannelId) ?? 1000));
         $timeout = $this->getTimeout($salesChannelId);
 
         $preset = $this->getPreset(\is_string($presetName) ? $presetName : 'erpnext');
-        $payload = json_encode($preset->buildPayload($eventType, $data));
-
-        if ($payload === false) {
-            $this->logger->error('Failed to encode webhook payload', ['eventType' => $eventType]);
-            return;
-        }
+        $payload = json_encode($preset->buildPayload($eventType, $message->getData()), \JSON_THROW_ON_ERROR);
 
         $headers = array_merge(
-            ['Content-Type' => 'application/json'],
+            [
+                'Content-Type' => 'application/json',
+                // Eindeutig je Ereignis und gleich bei Nachversuchen: So erkennt der Empfänger echte Duplikate
+                'sw-context-message-id' => $message->getMessageId() ?? Uuid::randomHex(),
+            ],
             $preset->getHeaders($payload, \is_string($webhookSecret) ? $webhookSecret : '')
         );
 
-        $this->sendWithRetry($webhookUrl, $payload, $headers, $eventType, $retryCount, $retryDelay, $timeout);
-    }
+        $response = $this->httpClient->request('POST', trim($webhookUrl), [
+            'headers' => $headers,
+            'body' => $payload,
+            'timeout' => $timeout,
+            'max_duration' => $timeout * 2,
+        ]);
 
-    /**
-     * Send the webhook request with retry logic.
-     *
-     * @param array<string, string> $headers
-     */
-    private function sendWithRetry(
-        string $url,
-        string $payload,
-        array $headers,
-        string $eventType,
-        int $retryCount,
-        int $retryDelayMs,
-        int $timeoutSeconds
-    ): void {
-        $attempt = 0;
-        $lastException = null;
+        $statusCode = $response->getStatusCode();
 
-        while ($attempt <= $retryCount) {
-            try {
-                $response = $this->httpClient->request('POST', $url, [
-                    'headers' => $headers,
-                    'body' => $payload,
-                    'timeout' => $timeoutSeconds,
-                    'max_duration' => $timeoutSeconds * 2,
-                ]);
-
-                $statusCode = $response->getStatusCode();
-
-                if ($statusCode >= 200 && $statusCode < 300) {
-                    $this->logger->info('Webhook sent successfully', [
-                        'event' => $eventType,
-                        'status' => $statusCode,
-                        'attempt' => $attempt + 1,
-                    ]);
-                    return;
-                }
-
-                $this->logger->warning('Webhook returned non-success status', [
-                    'event' => $eventType,
-                    'status' => $statusCode,
-                    'response' => $this->truncate($response->getContent(false)),
-                    'attempt' => $attempt + 1,
-                ]);
-
-                // Don't retry on client errors (4xx)
-                if ($statusCode >= 400 && $statusCode < 500) {
-                    return;
-                }
-            } catch (\Throwable $e) {
-                $lastException = $e;
-                $this->logger->warning('Webhook request failed', [
-                    'event' => $eventType,
-                    'error' => $this->truncate($e->getMessage()),
-                    'attempt' => $attempt + 1,
-                ]);
-            }
-
-            $attempt++;
-
-            if ($attempt <= $retryCount && $retryDelayMs > 0) {
-                // Exponential backoff
-                $delay = $retryDelayMs * (2 ** ($attempt - 1));
-                usleep($delay * 1000);
-            }
+        if ($statusCode < 200 || $statusCode >= 300) {
+            throw new \RuntimeException('HTTP ' . $statusCode . ': ' . $this->truncate($response->getContent(false)));
         }
 
-        $this->logger->error('Webhook failed after all retries', [
+        $this->logger->info('Webhook sent successfully', [
             'event' => $eventType,
-            'attempts' => $retryCount + 1,
-            'lastError' => $lastException !== null ? $this->truncate($lastException->getMessage()) : null,
+            'status' => $statusCode,
+            'attempt' => $message->getAttempt() + 1,
         ]);
     }
 
@@ -262,13 +236,6 @@ class WebhookService
         }
 
         return $scheme === 'http' && \in_array($host, self::PLAIN_HTTP_HOSTS, true);
-    }
-
-    private function getRetryCount(?string $salesChannelId): int
-    {
-        $value = (int) ($this->getConfig('retryCount', $salesChannelId) ?? 3);
-
-        return max(0, min(self::MAX_RETRY_COUNT, $value));
     }
 
     private function getTimeout(?string $salesChannelId): int

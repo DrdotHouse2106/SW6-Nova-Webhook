@@ -161,7 +161,7 @@ class OrderWebhookSubscriber implements EventSubscriberInterface
         try {
             $criteria = new Criteria([$orderId]);
             return $this->orderRepository->search($criteria, $context)->first();
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->error('Error loading order', [
                 'orderId' => $orderId,
                 'error' => $e->getMessage(),
